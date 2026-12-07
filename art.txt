@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Saturn Ring Shadow</title>
+<style>
+:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+html,body{height:100%;margin:0;background:#010104}
+body{display:flex;align-items:center;justify-content:center;overflow:hidden}
+canvas{display:block;width:min(100vw,calc(100vh * 1.40625));aspect-ratio:1260/896;max-height:100%}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="A ringed planet whose shadow slides across its rings while two moons orbit"></canvas>
+<script>
+const COLS=180, ROWS=64, CW=7, PER=16, TAU=Math.PI*2, N0=COLS*ROWS;
+const clamp=(x,a=0,b=1)=>x<a?a:x>b?b:x, lerp=(a,b,t)=>a+(b-a)*t, sm=t=>t*t*(3-2*t);
+// ---------- noise ----------
+const hash=(x,y,s)=>{let h=(Math.imul(x,374761393)+Math.imul(y,668265263)+Math.imul(s,1274126177))|0;h=Math.imul(h^(h>>>13),1274126177);return((h^(h>>>16))>>>0)/4294967295};
+function noise2(x,y,s=0){const xi=Math.floor(x),yi=Math.floor(y),fx=sm(x-xi),fy=sm(y-yi);
+  return lerp(lerp(hash(xi,yi,s),hash(xi+1,yi,s),fx),lerp(hash(xi,yi+1,s),hash(xi+1,yi+1,s),fx),fy)}
+function fbm(x,y,o){let s=0,a=.5,n=0;for(let i=0;i<o;i++){s+=a*noise2(x,y,i+7);n+=a;x*=2.03;y*=2.03;a*=.5}return s/n}
+function rng(s){return()=>{s|=0;s=s+0x6D2B79F5|0;let t=Math.imul(s^s>>>15,1|s);t=t+Math.imul(t^t>>>7,61|t)^t;return((t^t>>>14)>>>0)/4294967296}}
+// ---------- colour ramps ----------
+function grad(h){const s=h.map(c=>[1,3,5].map(i=>parseInt(c.slice(i,i+2),16)));
+  return(v,o)=>{v=clamp(v)*(s.length-1);const i=Math.min(s.length-2,v|0),f=v-i,a=s[i],b=s[i+1];o[0]=a[0]+(b[0]-a[0])*f;o[1]=a[1]+(b[1]-a[1])*f;o[2]=a[2]+(b[2]-a[2])*f}}
+const bodyG=grad(["#120a04","#3a2410","#6e4a24","#a87a44","#d4aa70","#ecd2a0","#fff2d8"]);
+const ringG=grad(["#141210","#3a3428","#6e6450","#a8987a","#d6c8a8","#f6eedc"]);
+const moonG=grad(["#1a1a1e","#5a5a64","#b8b8c4","#f4f4fa"]);
+const tmp=[0,0,0];
+// ---------- scene ----------
+const S=50, cx=62, cy=43, tilt=.46, roll=-.24;
+const cT=Math.cos(tilt), sT=Math.sin(tilt), cR=Math.cos(roll), sR=Math.sin(roll);
+const N=[-sR*cT,cR*cT,-sT]; {const n=Math.hypot(...N);N[0]/=n;N[1]/=n;N[2]/=n}
+const U=[cR,sR,0];
+const W=[N[1]*U[2]-N[2]*U[1],N[2]*U[0]-N[0]*U[2],N[0]*U[1]-N[1]*U[0]];
+const R1=1.28, R2=2.35;
+const prof=new Float32Array(400);
+for(let i=0;i<400;i++){const f=i/399;let d=.45+.4*noise2(f*40,.5,3)+.15*Math.sin(f*160);
+  if(f>.5&&f<.56)d*=.06; if(f>.83&&f<.85)d*=.2; if(f<.04)d*=f/.04; if(f>.97)d*=(1-f)/.03; prof[i]=clamp(d)}
+// ring density, with clumps that orbit faster nearer the planet. Sampled on a circle (no atan2 seam)
+// and cross-faded with itself one loop earlier so the animation wraps with no jump.
+function ringAt(x,y,z,t){
+  const r=Math.hypot(x,y,z); if(r<R1||r>R2)return 0;
+  const f=(r-R1)/(R2-R1), pu=x*U[0]+y*U[1]+z*U[2], pw=x*W[0]+y*W[1]+z*W[2], h=Math.hypot(pu,pw)||1, ca=pu/h, sa=pw/h, sp=.25/Math.pow(r,1.5);
+  const cl=tt=>{const a=tt*sp,c=Math.cos(a),s=Math.sin(a);return noise2((ca*c-sa*s)*9+r*40,(sa*c+ca*s)*9-r*25,5)};
+  const w=sm(t/PER);
+  return prof[(f*399)|0]*(.72+.28*((1-w)*cl(t)+w*cl(t-PER)));
+}
+const moons=[
+  {rad:2.7,turns:2,ph:1,MR:.12,p:[0,0,0]},
+  {rad:1.88,turns:3,ph:3.2,MR:.05,p:[0,0,0]}   // shepherd moon in the ring gap
+];
+const L=[0,0,0];
+function moonShade(x,y,z){let f=1;
+  for(const m of moons){const dx=x-m.p[0],dy=y-m.p[1],dz=z-m.p[2],md=dx*L[0]+dy*L[1]+dz*L[2];
+    if(md<0){const rho=Math.sqrt(Math.max(0,dx*dx+dy*dy+dz*dz-md*md));f*=1-.9*(1-sm(clamp((rho-m.MR*.6)/(m.MR*.9))))}}
+  return f}
+// ---------- stars & meteors ----------
+const R=rng(11), stK=new Uint8Array(N0), stPh=new Float32Array(N0), stB=new Float32Array(N0), stW=new Float32Array(N0);
+for(let i=0;i<460;i++){const k=(R()*N0)|0;stK[k]=1+((R()*4)|0);stPh[k]=R()*TAU;stB[k]=.35+.65*R();stW[k]=R()}
+const mi=new Float32Array(N0), mr=new Float32Array(N0), mg=new Float32Array(N0), mb=new Float32Array(N0);
+const put=(X,Y,v,r,g,b)=>{X|=0;Y|=0;if(X<0||X>=COLS||Y<0||Y>=ROWS||v<=0)return;const i=Y*COLS+X;if(v>mi[i]){mi[i]=v;mr[i]=r;mg[i]=g;mb[i]=b}};
+// fast shooting stars (x,y in grid cells, t0 in seconds). Edit freely; everything repeats every PER seconds.
+const MET=[{t0:1.5,x0:165,y0:2,x1:100,y1:16},{t0:9.5,x0:44,y0:1,x1:6,y1:11}];
+// slow comets: bright head, blue ion tail pointing away from the sun, curved warm dust tail
+const COM=[{t0:3,d:6.5,x0:178,y0:5,x1:112,y1:19},{t0:11,d:6,x0:2,y0:16,x1:70,y1:2}];
+function meteors(t){
+  mi.fill(0);
+  for(const m of MET){const s=((t-m.t0+PER)%PER)/1.1; if(s>=1)continue;
+    for(let k=0;k<24;k++){const u=s-k*.011; if(u<0)break;
+      put(lerp(m.x0,m.x1,u),lerp(m.y0,m.y1,u),.95*(1-k/24)*Math.sin(Math.PI*s),225,238,255)}}
+  const sl=Math.hypot(L[0],L[1]*.5)||1, tx=-L[0]/sl, ty=L[1]*.5/sl;   // tail direction on screen
+  for(const c of COM){const s=((t-c.t0+PER)%PER)/c.d; if(s>=1)continue;
+    const env=Math.sin(Math.PI*s), hx=lerp(c.x0,c.x1,s), hy=lerp(c.y0,c.y1,s);
+    for(let dy=-2;dy<=2;dy++)for(let dx=-3;dx<=3;dx++)put(hx+dx,hy+dy,env*clamp(1.05-Math.hypot(dx,dy*2)/3.2),255,244,215);
+    for(let k=1;k<46;k++){const f=Math.pow(1-k/46,1.6)*env, bend=.0125*k*k;
+      put(hx+tx*k,hy+ty*k,f*.85,130,190,255);
+      put(hx+tx*k*.8-ty*bend,hy+ty*k*.8+tx*bend*.5,f*.7,255,208,150)}}
+}
+// ---------- nebula (computed once; drifts and breathes on the loop) ----------
+const nbD=new Float32Array(N0), nbR=new Float32Array(N0), nbG=new Float32Array(N0), nbB=new Float32Array(N0), nb=[0,0,0,0];
+function neb(x,y){
+  const a=clamp((fbm(x*.017+3,y*.034+8,5)-.42)*2.6), b=clamp((fbm(x*.024+40,y*.048+11,4)-.46)*2.8), c=a*b;
+  nb[0]=clamp(a*.7+b*.6); nb[1]=(110*a+40*b+230*c*.6)/Math.max(.001,a+b+c*.6); nb[2]=(60*a+150*b+90*c*.6)/Math.max(.001,a+b+c*.6); nb[3]=(200*a+190*b+150*c*.6)/Math.max(.001,a+b+c*.6)}
+for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){neb(x+.5,y+.5);const i=y*COLS+x;nbD[i]=nb[0];nbR[i]=nb[1];nbG[i]=nb[2];nbB[i]=nb[3]}
+const nebCv=document.createElement("canvas"); nebCv.width=240; nebCv.height=86;
+{const c=nebCv.getContext("2d"),im=c.createImageData(240,86);
+ for(let y=0;y<86;y++)for(let x=0;x<240;x++){neb(x*COLS/240,y*ROWS/86);const o=(y*240+x)*4,d=nb[0]*.42;im.data[o]=nb[1]*d;im.data[o+1]=nb[2]*d;im.data[o+2]=nb[3]*d;im.data[o+3]=255}
+ c.putImageData(im,0,0)}
+// ---------- canvas ----------
+const cv=document.getElementById("c"), ctx=cv.getContext("2d");
+const dpr=Math.min(window.devicePixelRatio||1,2), cw=Math.round(CW*dpr), ch=cw*2, PW=COLS*cw, PH=ROWS*ch;
+cv.width=PW; cv.height=PH;
+const RAMP=" .:-=+*#%@";
+const sheet=document.createElement("canvas"); sheet.width=cw*RAMP.length; sheet.height=ch;
+{const s=sheet.getContext("2d");s.fillStyle="#fff";s.textAlign="center";s.textBaseline="middle";
+ s.font=`600 ${Math.round(cw/.6)}px "DejaVu Sans Mono","Courier New",monospace`;
+ for(let i=1;i<RAMP.length;i++)s.fillText(RAMP[i],i*cw+cw/2,ch/2+cw*.05)}
+const small=document.createElement("canvas"); small.width=COLS; small.height=ROWS;
+const sctx=small.getContext("2d"), img=sctx.createImageData(COLS,ROWS), D=img.data, GL=new Uint8Array(N0);
+const bloom=document.createElement("canvas"); bloom.width=60; bloom.height=22; const bctx=bloom.getContext("2d");
+const bg=ctx.createRadialGradient(PW*.8,PH*.1,0,PW*.8,PH*.1,PW*.7); bg.addColorStop(0,"rgba(40,32,80,.55)"); bg.addColorStop(1,"rgba(0,0,0,0)");
+const bg2=ctx.createRadialGradient(PW*.3,PH*.75,0,PW*.3,PH*.75,PW*.5); bg2.addColorStop(0,"rgba(60,34,14,.35)"); bg2.addColorStop(1,"rgba(0,0,0,0)");
+let cr,cg,cb,ci;
+const mix=(r,g,b,k,a)=>{cr+=(r-cr)*a;cg+=(g-cg)*a;cb+=(b-cb)*a;ci+=(k-ci)*a};
+
+function frame(t){
+  const sa=.35+.6*Math.sin(t/PER*TAU);
+  L[0]=Math.cos(sa)*.8;L[1]=.3;L[2]=-.5-.3*Math.sin(sa);
+  const ln=Math.hypot(...L);L[0]/=ln;L[1]/=ln;L[2]/=ln;
+  for(const m of moons){const a=t/PER*TAU*m.turns+m.ph;for(let k=0;k<3;k++)m.p[k]=(U[k]*Math.cos(a)+W[k]*Math.sin(a))*m.rad}
+  meteors(t);
+  const w=sm(t/PER);
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){
+    const i=y*COLS+x, px=(x+.5-cx)/S, py=-((y+.5-cy)*2)/S;
+    cr=90;cg=96;cb=130;ci=0;
+    if(nbD[i]>.12){ci=nbD[i]*.2*(.8+.2*Math.sin(t/PER*TAU*2+nbD[i]*9));cr=nbR[i];cg=nbG[i];cb=nbB[i]}
+    if(stK[i]){const b=stB[i]*(.3+.7*(.5+.5*Math.sin(t/PER*TAU*stK[i]+stPh[i])));
+      ci=.11+b*.55; cr=lerp(170,255,stW[i]);cg=lerp(190,235,stW[i]);cb=lerp(255,210,stW[i])}
+    let best=Infinity;
+    const p2=px*px+py*py, rr=Math.sqrt(p2);
+    // ---- globe ----
+    if(rr<1.02){
+      const cov=clamp(.5+(1-rr)*S*.8), k=rr>.9999?.9999/rr:1, X=px*k, Y=py*k, Z=-Math.sqrt(Math.max(0,1-X*X-Y*Y));
+      const lamRaw=Math.max(0,X*L[0]+Y*L[1]+Z*L[2]); let lam=lamRaw;
+      const den=L[0]*N[0]+L[1]*N[1]+L[2]*N[2];
+      if(Math.abs(den)>1e-3){const s=-(X*N[0]+Y*N[1]+Z*N[2])/den;
+        if(s>0)lam*=1-.85*ringAt(X+L[0]*s,Y+L[1]*s,Z+L[2]*s,t)}
+      lam*=moonShade(X,Y,Z);
+      const lat=X*N[0]+Y*N[1]+Z*N[2], pu=X*U[0]+Y*U[1]+Z*U[2], pw=X*W[0]+Y*W[1]+Z*W[2], h=Math.hypot(pu,pw)||1, ca=pu/h, sb=pw/h;
+      const spd=.12*Math.sin(lat*9+1);
+      const bn=tt=>{const a=tt*spd,c=Math.cos(a),s=Math.sin(a);return fbm((ca*c-sb*s)*1.6+lat*5,(sb*c+ca*s)*1.6-lat*7,3)};
+      const n=(1-w)*bn(t)+w*bn(t-PER);
+      const band=.5+.28*Math.sin(lat*26+3*n)+.12*Math.sin(lat*61);
+      const rim=Math.pow(1-Math.abs(Z),3)*.3*Math.min(1,lamRaw*1.5);
+      const v=clamp((.1+lam*.9)*(.6+band*.6)+rim);
+      bodyG(v,tmp); mix(tmp[0],tmp[1],tmp[2],.2+.8*v,cov); best=Z;
+    }
+    // ---- rings ----
+    const rz=-(px*N[0]+py*N[1])/N[2];
+    if(rz<best){
+      const dens=ringAt(px,py,rz,t);
+      if(dens>.03){
+        let lam=.35+1.04*Math.abs(L[0]*N[0]+L[1]*N[1]+L[2]*N[2]);
+        const b=px*L[0]+py*L[1]+rz*L[2];
+        if(b<0){const rho=Math.sqrt(Math.max(0,p2+rz*rz-b*b));lam*=.06+.94*sm(clamp((rho-.96)/.08))}
+        lam*=.25+.75*moonShade(px,py,rz);
+        const v=clamp(dens*lam); ringG(v,tmp);
+        mix(tmp[0],tmp[1],tmp[2],clamp(.2+.8*Math.min(1,v*1.4)),sm(clamp((dens-.03)/.35)));
+      }
+    }
+    // ---- moons ----
+    for(const m of moons){
+      const dx=px-m.p[0],dy=py-m.p[1],dd=Math.hypot(dx,dy);
+      if(dd<m.MR+.03&&m.p[2]<best){
+        const cov=clamp(.5+(m.MR-dd)*S*.9), mz=-Math.sqrt(Math.max(0,m.MR*m.MR-dx*dx-dy*dy));
+        const b=m.p[0]*L[0]+m.p[1]*L[1]+m.p[2]*L[2];
+        let lit=1; if(b<0){const rho=Math.sqrt(Math.max(0,m.p[0]**2+m.p[1]**2+m.p[2]**2-b*b));lit=sm(clamp((rho-.97)/.1))}
+        const v=clamp(.12+Math.max(0,(dx*L[0]+dy*L[1]+mz*L[2])/m.MR)*.88)*(.08+.92*lit);
+        moonG(v,tmp); mix(tmp[0],tmp[1],tmp[2],.45+.55*v,cov);
+      }
+    }
+    // ---- shooting stars ----
+    if(mi[i]>.02){const a=Math.min(1,mi[i]*1.4);mix(mr[i],mg[i],mb[i],Math.max(ci,mi[i]),a)}
+    const g=Math.round(clamp(ci)*9); GL[i]=g;
+    D[i*4]=cr;D[i*4+1]=cg;D[i*4+2]=cb;D[i*4+3]=255;
+  }
+  // glyph layer (white) x smooth colour field = colour that blends between cells instead of stepping
+  ctx.globalCompositeOperation="source-over"; ctx.globalAlpha=1; ctx.fillStyle="#000"; ctx.fillRect(0,0,PW,PH);
+  for(let y=0;y<ROWS;y++)for(let x=0;x<COLS;x++){const g=GL[y*COLS+x];if(g)ctx.drawImage(sheet,g*cw,0,cw,ch,x*cw,y*ch,cw,ch)}
+  sctx.putImageData(img,0,0);
+  ctx.imageSmoothingEnabled=true; ctx.imageSmoothingQuality="high";
+  ctx.globalCompositeOperation="multiply"; ctx.drawImage(small,0,0,PW,PH);
+  // soft bloom + nebula glow
+  bctx.imageSmoothingQuality="high"; bctx.drawImage(cv,0,0,bloom.width,bloom.height);
+  ctx.globalCompositeOperation="screen"; ctx.globalAlpha=.5; ctx.drawImage(bloom,0,0,PW,PH);
+  ctx.globalAlpha=.55+.15*Math.sin(t/PER*TAU); ctx.drawImage(nebCv,-PW*.01+Math.sin(t/PER*TAU)*PW*.004,-PH*.01,PW*1.02,PH*1.02);
+  ctx.globalAlpha=1; ctx.fillStyle=bg; ctx.fillRect(0,0,PW,PH); ctx.fillStyle=bg2; ctx.fillRect(0,0,PW,PH);
+}
+if(matchMedia("(prefers-reduced-motion: reduce)").matches){frame(5)}
+else{const t0=performance.now();const loop=ts=>{frame(((ts-t0)/1000)%PER);requestAnimationFrame(loop)};requestAnimationFrame(loop)}
+</script>
+</body>
+</html>
