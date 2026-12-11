@@ -2,59 +2,38 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Saturn Ring Shadow</title>
 <style>
-:root {
-  box-sizing: border-box;
-  padding-top: env(safe-area-inset-top, 0px);
-  padding-bottom: env(safe-area-inset-bottom, 0px);
-}
-html, body {
-  height: 100%;
-  margin: 0;
-  background: #010104;
-}
-body {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  overflow: hidden;
-  touch-action: none;
-  user-select: none;
-  -webkit-user-select: none;
-}
-canvas {
-  display: block;
-  width: min(100vw, calc(100vh * 9 / 16));
-  width: min(100vw, calc(100dvh * 9 / 16));
-  aspect-ratio: 9 / 16;
-}
+  html, body { margin: 0; height: 100%; background: #010104; overflow: hidden; }
+  body { display: flex; align-items: center; justify-content: center; touch-action: none; user-select: none; }
+  canvas { display: block; width: min(100vw, 56.25vh); aspect-ratio: 9 / 16; }
 </style>
 </head>
 <body>
 <canvas id="c" aria-label="Ringed planet with two orbiting moons"></canvas>
 <script>
+// the scene is a 180x160 grid of text cells, each drawn as one ascii glyph
 const COLS = 180;
 const ROWS = 160;
-const CELL_W = 7;
-const LOOP = 16;
-const TAU = Math.PI * 2;
 const CELLS = COLS * ROWS;
+const LOOP = 16; // seconds before the animation repeats
+const TAU = Math.PI * 2;
 
-function clamp(x, min = 0, max = 1) {
-  return x < min ? min : x > max ? max : x;
+function clamp(x, lo = 0, hi = 1) {
+  return x < lo ? lo : x > hi ? hi : x;
 }
-function lerp(a, b, t) {
+function mix(a, b, t) {
   return a + (b - a) * t;
 }
-function smoothstep(t) {
+function ease(t) {
   return t * t * (3 - 2 * t);
 }
-function dot(a, b, c, v) {
-  return a * v[0] + b * v[1] + c * v[2];
+function dot(x, y, z, v) {
+  return x * v[0] + y * v[1] + z * v[2];
 }
 
+// cheap integer hash -> 0..1
 function hash(x, y, seed) {
   let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(seed, 1274126177)) | 0;
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -64,11 +43,11 @@ function hash(x, y, seed) {
 function noise(x, y, seed = 0) {
   const xi = Math.floor(x);
   const yi = Math.floor(y);
-  const fx = smoothstep(x - xi);
-  const fy = smoothstep(y - yi);
-  const top = lerp(hash(xi, yi, seed), hash(xi + 1, yi, seed), fx);
-  const bottom = lerp(hash(xi, yi + 1, seed), hash(xi + 1, yi + 1, seed), fx);
-  return lerp(top, bottom, fy);
+  const fx = ease(x - xi);
+  const fy = ease(y - yi);
+  const top = mix(hash(xi, yi, seed), hash(xi + 1, yi, seed), fx);
+  const bottom = mix(hash(xi, yi + 1, seed), hash(xi + 1, yi + 1, seed), fx);
+  return mix(top, bottom, fy);
 }
 
 function fbm(x, y, octaves) {
@@ -85,9 +64,9 @@ function fbm(x, y, octaves) {
   return sum / total;
 }
 
+// mulberry32, so the stars and rocks are the same on every load
 function seededRandom(seed) {
   return () => {
-    seed |= 0;
     seed = (seed + 0x6D2B79F5) | 0;
     let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
@@ -95,17 +74,14 @@ function seededRandom(seed) {
   };
 }
 
+// turns a list of hex colours into a function: 0..1 -> rgb
 function makeRamp(hexColors) {
   const stops = hexColors.map(c => [1, 3, 5].map(i => parseInt(c.slice(i, i + 2), 16)));
   return (v, out) => {
     v = clamp(v) * (stops.length - 1);
     const i = Math.min(stops.length - 2, v | 0);
     const f = v - i;
-    const a = stops[i];
-    const b = stops[i + 1];
-    out[0] = a[0] + (b[0] - a[0]) * f;
-    out[1] = a[1] + (b[1] - a[1]) * f;
-    out[2] = a[2] + (b[2] - a[2]) * f;
+    for (let k = 0; k < 3; k++) out[k] = mix(stops[i][k], stops[i + 1][k], f);
   };
 }
 
@@ -114,25 +90,20 @@ const ringRamp = makeRamp(["#141210", "#3a3428", "#6e6450", "#a8987a", "#d6c8a8"
 const moonRamp = makeRamp(["#1a1a1e", "#5a5a64", "#b8b8c4", "#f4f4fa"]);
 const rgb = [0, 0, 0];
 
-// planet and ring geometry
+// planet placement and ring orientation
 const SCALE = 50;
 const CENTER_X = 62;
 const CENTER_Y = 96;
 const tilt = 0.46;
 const roll = -0.24;
-const cosTilt = Math.cos(tilt);
-const sinTilt = Math.sin(tilt);
-const cosRoll = Math.cos(roll);
-const sinRoll = Math.sin(roll);
 
-const ringNormal = [-sinRoll * cosTilt, cosRoll * cosTilt, -sinTilt];
+const ringNormal = [-Math.sin(roll) * Math.cos(tilt), Math.cos(roll) * Math.cos(tilt), -Math.sin(tilt)];
 {
   const len = Math.hypot(...ringNormal);
-  ringNormal[0] /= len;
-  ringNormal[1] /= len;
-  ringNormal[2] /= len;
+  for (let k = 0; k < 3; k++) ringNormal[k] /= len;
 }
-const axisU = [cosRoll, sinRoll, 0];
+// two axes lying in the ring plane
+const axisU = [Math.cos(roll), Math.sin(roll), 0];
 const axisW = [
   ringNormal[1] * axisU[2] - ringNormal[2] * axisU[1],
   ringNormal[2] * axisU[0] - ringNormal[0] * axisU[2],
@@ -146,17 +117,18 @@ const ringProfile = new Float32Array(PROFILE_SIZE);
 for (let i = 0; i < PROFILE_SIZE; i++) {
   const f = i / (PROFILE_SIZE - 1);
   let d = 0.45 + 0.4 * noise(f * 40, 0.5, 3) + 0.15 * Math.sin(f * 160);
-  if (f > 0.5 && f < 0.56) d *= 0.06;
-  if (f > 0.83 && f < 0.85) d *= 0.2;
+  if (f > 0.5 && f < 0.56) d *= 0.06;  // the big gap
+  if (f > 0.83 && f < 0.85) d *= 0.2;  // thin gap near the outside
   if (f < 0.04) d *= f / 0.04;
   if (f > 0.97) d *= (1 - f) / 0.03;
   ringProfile[i] = clamp(d);
 }
 
-let spin = 0;
-let boost = 0;
+let spin = 0;   // set by dragging
+let boost = 0;  // how much the ring "arcs" show while spinning
 let clock = 0;
 
+// TURN must stay a power of two, the lookups below wrap with & (TURN - 1)
 const TURN = 512;
 const BANDS = 128;
 const ringClumps = new Float32Array(BANDS * TURN);
@@ -164,12 +136,12 @@ const ringArcs = new Float32Array(BANDS * TURN);
 const ringSpeed = new Float32Array(BANDS);
 for (let j = 0; j < BANDS; j++) {
   const r = RING_INNER + (j + 0.5) / BANDS * (RING_OUTER - RING_INNER);
-  ringSpeed[j] = 0.25 / Math.pow(r, 1.5);
+  ringSpeed[j] = 0.25 / Math.pow(r, 1.5); // inner rings go faster
   for (let i = 0; i < TURN; i++) {
     const c = Math.cos(i / TURN * TAU);
     const s = Math.sin(i / TURN * TAU);
     ringClumps[j * TURN + i] = noise(c * 9 + r * 40, s * 9 - r * 25, 5);
-    ringArcs[j * TURN + i] = smoothstep(noise(c * 3.2 + r * 2, s * 3.2 + 9, 5));
+    ringArcs[j * TURN + i] = ease(noise(c * 3.2 + r * 2, s * 3.2 + 9, 5));
   }
 }
 
@@ -189,7 +161,7 @@ function ringDensity(x, y, z) {
   return clamp(density);
 }
 
-// planet cloud bands, also precomputed
+// cloud bands, one noise row per latitude
 const planetBands = new Float32Array(BANDS * TURN);
 for (let j = 0; j < BANDS; j++) {
   const lat = (j + 0.5) / BANDS * 2 - 1;
@@ -199,6 +171,7 @@ for (let j = 0; j < BANDS; j++) {
   }
 }
 
+// turns = orbits per loop
 const moons = [
   { orbit: 2.7, turns: 2, phase: 1, size: 0.12, pos: [0, 0, 0] },
   { orbit: 1.88, turns: 3, phase: 3.2, size: 0.05, pos: [0, 0, 0] },
@@ -215,13 +188,12 @@ function moonShadow(x, y, z) {
     const along = dot(dx, dy, dz, lightDir);
     if (along < 0) {
       const dist = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - along * along));
-      light *= 1 - 0.9 * (1 - smoothstep(clamp((dist - m.size * 0.6) / (m.size * 0.9))));
+      light *= 1 - 0.9 * (1 - ease(clamp((dist - m.size * 0.6) / (m.size * 0.9))));
     }
   }
   return light;
 }
 
-// stars
 const random = seededRandom(11);
 const starKind = new Uint8Array(CELLS);
 const starPhase = new Float32Array(CELLS);
@@ -229,13 +201,13 @@ const starBright = new Float32Array(CELLS);
 const starWarmth = new Float32Array(CELLS);
 for (let i = 0; i < 1150; i++) {
   const k = (random() * CELLS) | 0;
-  starKind[k] = 1 + ((random() * 4) | 0);
+  starKind[k] = 1 + ((random() * 4) | 0); // also used as the twinkle speed
   starPhase[k] = random() * TAU;
   starBright[k] = 0.35 + 0.65 * random();
   starWarmth[k] = random();
 }
 
-// streak buffers (shooting stars and comets)
+// shooting stars, comets and rocks get drawn into these buffers first
 const streakAmount = new Float32Array(CELLS);
 const streakR = new Float32Array(CELLS);
 const streakG = new Float32Array(CELLS);
@@ -273,10 +245,11 @@ function drawStreaks(t) {
       const u = p - k * 0.011;
       if (u < 0) break;
       const fade = 0.95 * (1 - k / 24) * Math.sin(Math.PI * p);
-      plot(lerp(s.x0, s.x1, u), lerp(s.y0, s.y1, u), fade, 225, 238, 255);
+      plot(mix(s.x0, s.x1, u), mix(s.y0, s.y1, u), fade, 225, 238, 255);
     }
   }
 
+  // comet tails point away from the sun
   const len = Math.hypot(lightDir[0], lightDir[1] * 0.5) || 1;
   const tailX = -lightDir[0] / len;
   const tailY = (lightDir[1] * 0.5) / len;
@@ -284,18 +257,18 @@ function drawStreaks(t) {
   for (const c of comets) {
     const p = ((t - c.start + LOOP) % LOOP) / c.duration;
     if (p >= 1) continue;
-    const env = Math.sin(Math.PI * p);
-    const headX = lerp(c.x0, c.x1, p);
-    const headY = lerp(c.y0, c.y1, p);
+    const fadeInOut = Math.sin(Math.PI * p);
+    const headX = mix(c.x0, c.x1, p);
+    const headY = mix(c.y0, c.y1, p);
 
     for (let dy = -2; dy <= 2; dy++) {
       for (let dx = -3; dx <= 3; dx++) {
-        const glow = env * clamp(1.05 - Math.hypot(dx, dy * 2) / 3.2);
+        const glow = fadeInOut * clamp(1.05 - Math.hypot(dx, dy * 2) / 3.2);
         plot(headX + dx, headY + dy, glow, 255, 244, 215);
       }
     }
     for (let k = 1; k < 46; k++) {
-      const f = Math.pow(1 - k / 46, 1.6) * env;
+      const f = Math.pow(1 - k / 46, 1.6) * fadeInOut;
       const bend = 0.0125 * k * k;
       plot(headX + tailX * k, headY + tailY * k, f * 0.85, 130, 190, 255);
       plot(headX + tailX * k * 0.8 - tailY * bend, headY + tailY * k * 0.8 + tailX * bend * 0.5, f * 0.7, 255, 208, 150);
@@ -303,12 +276,11 @@ function drawStreaks(t) {
   }
 }
 
-// nebula
 const nebulaDensity = new Float32Array(CELLS);
 const nebulaR = new Float32Array(CELLS);
 const nebulaG = new Float32Array(CELLS);
 const nebulaB = new Float32Array(CELLS);
-const nebula = [0, 0, 0, 0];
+const nebula = [0, 0, 0, 0]; // density, r, g, b of the last sample
 
 function sampleNebula(x, y) {
   const a = clamp((fbm(x * 0.017 + 3, y * 0.034 + 8, 5) - 0.42) * 2.6);
@@ -332,6 +304,7 @@ for (let y = 0; y < ROWS; y++) {
   }
 }
 
+// a smoother copy of the nebula for the shader to blend over the text
 const nebulaCanvas = document.createElement("canvas");
 nebulaCanvas.width = 180;
 nebulaCanvas.height = 320;
@@ -352,23 +325,31 @@ nebulaCanvas.height = 320;
   nctx.putImageData(image, 0, 0);
 }
 
-// sun, tucked into the top right corner
 const SUN_X = 169;
 const SUN_Y = 7;
 const SUN_R = 31;
 const sunRamp = makeRamp(["#5a1000", "#b83a02", "#f06c06", "#ff9c14", "#ffcc40", "#fff0a8", "#fffdee"]);
-const spots = [[-15, 11, 2.6], [-11, 13, 1.5]];
+const sunspots = [[-15, 11, 2.6], [-11, 13, 1.5]]; // x, y, size
 
-function drawSun(x, y, t) {
+// pixel colour state, blendColor mixes into it
+let red, green, blue, intensity;
+function blendColor(r, g, b, k, amount) {
+  red += (r - red) * amount;
+  green += (g - green) * amount;
+  blue += (b - blue) * amount;
+  intensity += (k - intensity) * amount;
+}
+
+function drawSun(x, y) {
   const dx = x + 0.5 - SUN_X;
-  const dy = (y + 0.5 - SUN_Y) * 2;
+  const dy = (y + 0.5 - SUN_Y) * 2; // cells are twice as tall as wide
   const d = Math.sqrt(dx * dx + dy * dy);
   if (d > SUN_R * 2.1) return;
 
-  // corona streamers, longest toward the planet
+  // corona
   if (d > SUN_R - 1.5) {
     const a = Math.atan2(dy, dx);
-    const toward = Math.pow(Math.max(0, Math.cos(a - 2.3)), 3);
+    const toward = Math.pow(Math.max(0, Math.cos(a - 2.3)), 3); // longer toward the planet
     const wisp = noise(Math.cos(a) * 9 + d * 0.02, Math.sin(a) * 9 - clock * 0.15, 21);
     const reach = clamp(1 - (d - SUN_R) / (SUN_R * (0.3 + 0.6 * toward + 0.3 * wisp)));
     const corona = reach * reach * (0.45 + 0.75 * wisp);
@@ -378,18 +359,18 @@ function drawSun(x, y, t) {
     }
   }
 
-  // surface: granules, bright patches, sunspots, darker edge
+  // surface
   const coverage = clamp(0.5 + (SUN_R - d) * 0.7);
   if (coverage > 0) {
     const q = Math.min(1, d / SUN_R);
-    const mu = Math.sqrt(1 - q * q);
+    const mu = Math.sqrt(1 - q * q); // darker toward the edge
     const flow = clock * 0.25;
     const patches = fbm(dx * 0.09 + flow * 0.3, dy * 0.09, 3);
     const granules = noise(dx * 0.5 + flow, dy * 0.5 - flow, 17);
     let v = 0.46 + 0.42 * mu + (patches - 0.5) * 0.75 + (granules - 0.5) * 0.32;
-    for (const [sx, sy, size] of spots) {
+    for (const [sx, sy, size] of sunspots) {
       const e = Math.hypot(dx - sx, dy - sy) / size;
-      if (e < 1.6) v *= 0.3 + 0.7 * smoothstep(clamp(e - 0.6));
+      if (e < 1.6) v *= 0.3 + 0.7 * ease(clamp(e - 0.6));
     }
     v = clamp(v);
     sunRamp(v, rgb);
@@ -397,9 +378,8 @@ function drawSun(x, y, t) {
   }
 }
 
-// distant galaxy and planets
+// static noise used to break up the galaxy and the far planets
 const grain = new Float32Array(CELLS);
-
 for (let y = 0; y < ROWS; y++) {
   for (let x = 0; x < COLS; x++) grain[y * COLS + x] = fbm(x * 0.2, y * 0.4, 3);
 }
@@ -407,15 +387,16 @@ for (let y = 0; y < ROWS; y++) {
 function drawGalaxy(x, y, t) {
   const dx = x + 0.5 - 42;
   const dy = (y + 0.5 - 32) * 2;
+  // rotate and squash so it looks tilted
   const u = dx * 0.9 - dy * 0.44;
   const v = (dx * 0.44 + dy * 0.9) * 1.9;
   const r = Math.hypot(u, v) / 30;
   if (r > 1) return;
   const arms = 0.5 + 0.5 * Math.cos(2 * Math.atan2(v, u) - 9 * Math.sqrt(r) + t / LOOP * TAU);
   const core = Math.exp(-r * r * 30);
-  const glow = clamp(core + (1 - r) * Math.pow(arms, 2) * (0.55 + 0.6 * grain[y * COLS + x]));
+  const glow = clamp(core + (1 - r) * arms * arms * (0.55 + 0.6 * grain[y * COLS + x]));
   if (glow > 0.05) {
-    blendColor(lerp(130, 255, core), lerp(150, 230, core), lerp(255, 200, core), 0.1 + glow * 0.75, clamp(glow * 2));
+    blendColor(mix(130, 255, core), mix(150, 230, core), mix(255, 200, core), 0.1 + glow * 0.75, clamp(glow * 2));
   }
 }
 
@@ -438,7 +419,7 @@ function drawFarPlanets(x, y) {
   }
 }
 
-// drifting asteroids and a satellite
+// foreground rocks
 const rockRandom = seededRandom(42);
 const rocks = Array.from({ length: 34 }, () => ({
   x: rockRandom() * 200,
@@ -448,7 +429,36 @@ const rocks = Array.from({ length: 34 }, () => ({
   shade: 0.4 + rockRandom() * 0.45,
 }));
 
-function drawDrifters() {
+// asteroid belt: the shape of each rock is worked out once here
+const belt = Array.from({ length: 240 }, (_, n) => {
+  const big = n < 7; // first few are big
+  const size = big ? 3.2 + rockRandom() * 2.2 : 0.5 + Math.pow(rockRandom(), 3) * 2.4;
+  const cells = [];
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -7; dx <= 7; dx++) {
+      const d = Math.hypot(dx, dy * 2);
+      const edge = size * (0.7 + 0.6 * noise(dx * 0.5 + n, dy, 9));
+      if (d > edge) continue;
+      const lit = (dx - dy * 2) / (size * 2);
+      const v = size < 1
+        ? 0.35 + rockRandom() * 0.35
+        : clamp(0.62 + lit * 0.7 + (noise(dx * 0.8 + n, dy * 1.6, 12) - 0.5) * 0.5, 0.2, 0.95);
+      cells.push([dx, dy, v]);
+    }
+  }
+  const warm = rockRandom();
+  return {
+    cells,
+    x: big ? n * 29 + rockRandom() * 10 : rockRandom() * 200,
+    offset: (rockRandom() + rockRandom() + rockRandom() - 1.5) * 4.5,
+    speed: 0.5 + rockRandom() * 0.9,
+    r: 165 + 60 * warm,
+    g: 150 + 40 * warm,
+    b: 145 + 10 * warm,
+  };
+});
+
+function drawRocks() {
   for (const rock of rocks) {
     const cx = (rock.x + clock * rock.speed) % 200 - 10;
     const cy = rock.y + (cx - 90) * 0.05;
@@ -462,60 +472,34 @@ function drawDrifters() {
     }
   }
 
-
   for (const rock of belt) {
     const cx = (rock.x + clock * rock.speed) % 200 - 10;
-    const cy = 13 + 30 * Math.pow(clamp(cx / 180), 2) + rock.offset;
+    const cy = 13 + 30 * Math.pow(clamp(cx / 180), 2) + rock.offset; // belt curves down the screen
     for (const [dx, dy, v] of rock.cells) plot(cx + dx, cy + dy, v, rock.r, rock.g, rock.b);
   }
 }
 
-const belt = Array.from({ length: 240 }, (_, n) => {
-  const size = n < 7 ? 3.2 + rockRandom() * 2.2 : 0.5 + Math.pow(rockRandom(), 3) * 2.4;
-  const cells = [];
-  for (let dy = -3; dy <= 3; dy++) {
-    for (let dx = -7; dx <= 7; dx++) {
-      const d = Math.hypot(dx, dy * 2);
-      const edge = size * (0.7 + 0.6 * noise(dx * 0.5 + n, dy, 9));
-      if (d > edge) continue;
-      const lit = (dx - dy * 2) / (size * 2);
-      const v = size < 1 ? 0.35 + rockRandom() * 0.35 : clamp(0.62 + lit * 0.7 + (noise(dx * 0.8 + n, dy * 1.6, 12) - 0.5) * 0.5, 0.2, 0.95);
-      cells.push([dx, dy, v]);
-    }
-  }
-  const warm = rockRandom();
-  return {
-    cells,
-    x: n < 7 ? n * 29 + rockRandom() * 10 : rockRandom() * 200,
-    offset: (rockRandom() + rockRandom() + rockRandom() - 1.5) * 4.5,
-    speed: 0.5 + rockRandom() * 0.9,
-    r: 165 + 60 * warm,
-    g: 150 + 40 * warm,
-    b: 145 + 10 * warm,
-  };
-});
-
-// canvas setup: one WebGL draw per frame, at the screen's own resolution
 const canvas = document.getElementById("c");
 const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true });
-const GLYPHS = " .:-=+*#%@";
-const pixels = new Uint8Array(CELLS * 4);
+const GLYPHS = " .:-=+*#%@"; // dark to bright
+const pixels = new Uint8Array(CELLS * 4); // rgb = colour, a = glyph level
 const BW = 45;
 const BH = 80;
 const bloom = new Float32Array(BW * BH * 3);
 const bloomPixels = new Uint8Array(BW * BH * 4);
 
-function shader(type, source) {
+function compile(type, source) {
   const sh = gl.createShader(type);
   gl.shaderSource(sh, source);
   gl.compileShader(sh);
   if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
   return sh;
 }
+
 const program = gl.createProgram();
-gl.attachShader(program, shader(gl.VERTEX_SHADER,
+gl.attachShader(program, compile(gl.VERTEX_SHADER,
   "attribute vec2 p; varying vec2 uv; void main() { uv = vec2(p.x, -p.y) * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }"));
-gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `
+gl.attachShader(program, compile(gl.FRAGMENT_SHADER, `
 precision mediump float;
 varying highp vec2 uv;
 uniform sampler2D cells, colours, atlas, glow, nebula;
@@ -539,39 +523,43 @@ void main() {
 }`));
 gl.linkProgram(program);
 gl.useProgram(program);
+
+// one big triangle covers the screen
 gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
 gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
 const position = gl.getAttribLocation(program, "p");
 gl.enableVertexAttribArray(position);
 gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
 
-const textures = ["cells", "colours", "atlas", "glow", "nebula"].map((name, unit) => {
-  const texture = gl.createTexture();
+// texture units 0-4 in this order
+["cells", "colours", "atlas", "glow", "nebula"].forEach((name, unit) => {
   gl.activeTexture(gl.TEXTURE0 + unit);
-  gl.bindTexture(gl.TEXTURE_2D, texture);
+  gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
   const filter = name === "cells" ? gl.NEAREST : gl.LINEAR;
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.uniform1i(gl.getUniformLocation(program, name), unit);
-  return texture;
 });
+
 function upload(unit, w, h, data) {
   gl.activeTexture(gl.TEXTURE0 + unit);
   gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
 }
 gl.activeTexture(gl.TEXTURE4);
 gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, nebulaCanvas);
+
 const pulseAt = gl.getUniformLocation(program, "pulse");
 const driftAt = gl.getUniformLocation(program, "drift");
 
 function resize() {
   const dpr = Math.min(window.devicePixelRatio || 1, 3);
-  canvas.width = Math.round(canvas.clientWidth * dpr) || COLS * CELL_W;
+  canvas.width = Math.round(canvas.clientWidth * dpr) || 1260;
   canvas.height = Math.round(canvas.width * 16 / 9);
   gl.viewport(0, 0, canvas.width, canvas.height);
 
+  // draw each glyph once into a strip, the shader reads from it
   const glyphW = Math.max(4, Math.ceil(canvas.width / COLS));
   const glyphH = glyphW * 2;
   const sheet = document.createElement("canvas");
@@ -581,7 +569,7 @@ function resize() {
   sctx.fillStyle = "#fff";
   sctx.textAlign = "center";
   sctx.textBaseline = "middle";
-  sctx.font = `600 ${Math.round(glyphW / 0.6)}px "DejaVu Sans Mono","Courier New",monospace`;
+  sctx.font = `600 ${Math.round(glyphW / 0.6)}px "DejaVu Sans Mono", "Courier New", monospace`;
   for (let i = 1; i < GLYPHS.length; i++) {
     sctx.fillText(GLYPHS[i], i * glyphW + glyphW / 2, glyphH / 2 + glyphW * 0.05);
   }
@@ -590,23 +578,14 @@ function resize() {
 }
 resize();
 
-let red, green, blue, intensity;
-function blendColor(r, g, b, k, amount) {
-  red += (r - red) * amount;
-  green += (g - green) * amount;
-  blue += (b - blue) * amount;
-  intensity += (k - intensity) * amount;
-}
-
 function frame(t) {
+  // the sun swings back and forth over one loop
   const sunAngle = 0.35 + 0.6 * Math.sin(t / LOOP * TAU);
   lightDir[0] = Math.cos(sunAngle) * 0.8;
   lightDir[1] = 0.3;
   lightDir[2] = -0.5 - 0.3 * Math.sin(sunAngle);
   const lightLen = Math.hypot(...lightDir);
-  lightDir[0] /= lightLen;
-  lightDir[1] /= lightLen;
-  lightDir[2] /= lightLen;
+  for (let k = 0; k < 3; k++) lightDir[k] /= lightLen;
 
   for (const m of moons) {
     const a = t / LOOP * TAU * m.turns + m.phase;
@@ -616,9 +595,8 @@ function frame(t) {
   }
 
   drawStreaks(t);
-  drawDrifters();
+  drawRocks();
   bloom.fill(0);
-  const blend = smoothstep(t / LOOP);
 
   for (let y = 0; y < ROWS; y++) {
     for (let x = 0; x < COLS; x++) {
@@ -626,7 +604,7 @@ function frame(t) {
       const px = (x + 0.5 - CENTER_X) / SCALE;
       const py = -((y + 0.5 - CENTER_Y) * 2) / SCALE;
 
-      // background
+      // background: nebula, then stars on top
       red = 90; green = 96; blue = 130; intensity = 0;
       if (nebulaDensity[i] > 0.12) {
         intensity = nebulaDensity[i] * 0.2 * (0.8 + 0.2 * Math.sin(t / LOOP * TAU * 2 + nebulaDensity[i] * 9));
@@ -637,16 +615,16 @@ function frame(t) {
       if (starKind[i]) {
         const twinkle = starBright[i] * (0.3 + 0.7 * (0.5 + 0.5 * Math.sin(t / LOOP * TAU * starKind[i] + starPhase[i])));
         intensity = 0.11 + twinkle * 0.55;
-        red = lerp(170, 255, starWarmth[i]);
-        green = lerp(190, 235, starWarmth[i]);
-        blue = lerp(255, 210, starWarmth[i]);
+        red = mix(170, 255, starWarmth[i]);
+        green = mix(190, 235, starWarmth[i]);
+        blue = mix(255, 210, starWarmth[i]);
       }
 
       drawGalaxy(x, y, t);
-      drawSun(x, y, t);
+      drawSun(x, y);
       drawFarPlanets(x, y);
 
-      let nearest = Infinity;
+      let nearest = Infinity; // depth of the closest thing so far (more negative = closer)
       const dist2 = px * px + py * py;
       const dist = Math.sqrt(dist2);
 
@@ -661,12 +639,12 @@ function frame(t) {
         const rawLight = Math.max(0, dot(X, Y, Z, lightDir));
         let light = rawLight;
 
-        // ring shadow on the planet
+        // is the ring between this spot and the sun?
         const denom = dot(lightDir[0], lightDir[1], lightDir[2], ringNormal);
         if (Math.abs(denom) > 1e-3) {
           const s = -dot(X, Y, Z, ringNormal) / denom;
           if (s > 0) {
-            light *= 1 - 0.85 * ringDensity(X + lightDir[0] * s, Y + lightDir[1] * s, Z + lightDir[2] * s, t);
+            light *= 1 - 0.85 * ringDensity(X + lightDir[0] * s, Y + lightDir[1] * s, Z + lightDir[2] * s);
           }
         }
         light *= moonShadow(X, Y, Z);
@@ -686,24 +664,24 @@ function frame(t) {
         nearest = Z;
       }
 
-      // rings
+      // rings, only where they're in front of the planet
       const rz = -(px * ringNormal[0] + py * ringNormal[1]) / ringNormal[2];
       if (rz < nearest) {
-        const density = ringDensity(px, py, rz, t);
+        const density = ringDensity(px, py, rz);
         if (density > 0.03) {
           let light = 0.35 + 1.04 * Math.abs(dot(lightDir[0], lightDir[1], lightDir[2], ringNormal));
 
-          // planet's shadow on the rings
+          // planet's shadow on the ring
           const along = dot(px, py, rz, lightDir);
           if (along < 0) {
             const perp = Math.sqrt(Math.max(0, dist2 + rz * rz - along * along));
-            light *= 0.06 + 0.94 * smoothstep(clamp((perp - 0.96) / 0.08));
+            light *= 0.06 + 0.94 * ease(clamp((perp - 0.96) / 0.08));
           }
           light *= 0.25 + 0.75 * moonShadow(px, py, rz);
 
           const v = clamp(density * light);
           ringRamp(v, rgb);
-          blendColor(rgb[0], rgb[1], rgb[2], clamp(0.2 + 0.8 * Math.min(1, v * 1.4)), smoothstep(clamp((density - 0.03) / 0.35)));
+          blendColor(rgb[0], rgb[1], rgb[2], clamp(0.2 + 0.8 * Math.min(1, v * 1.4)), ease(clamp((density - 0.03) / 0.35)));
         }
       }
 
@@ -716,11 +694,12 @@ function frame(t) {
           const coverage = clamp(0.5 + (m.size - d) * SCALE * 0.9);
           const mz = -Math.sqrt(Math.max(0, m.size * m.size - dx * dx - dy * dy));
 
+          // dark when the planet is blocking the sun
           let lit = 1;
           const along = dot(m.pos[0], m.pos[1], m.pos[2], lightDir);
           if (along < 0) {
             const perp = Math.sqrt(Math.max(0, m.pos[0] ** 2 + m.pos[1] ** 2 + m.pos[2] ** 2 - along * along));
-            lit = smoothstep(clamp((perp - 0.97) / 0.1));
+            lit = ease(clamp((perp - 0.97) / 0.1));
           }
 
           const facing = Math.max(0, dot(dx, dy, mz, lightDir) / m.size);
@@ -730,7 +709,7 @@ function frame(t) {
         }
       }
 
-      // shooting stars and comets
+      // comets, shooting stars and rocks go on top of everything
       if (streakAmount[i] > 0.02) {
         const a = Math.min(1, streakAmount[i] * 1.4);
         blendColor(streakR[i], streakG[i], streakB[i], Math.max(intensity, streakAmount[i]), a);
@@ -742,6 +721,7 @@ function frame(t) {
       const level = Math.round(clamp(intensity) * 9);
       pixels[i * 4 + 3] = level * 28;
 
+      // add this cell's light to the low-res bloom grid
       const b = (((y * BH / ROWS) | 0) * BW + ((x * BW / COLS) | 0)) * 3;
       const share = level / 9 * 0.45 / (COLS / BW * ROWS / BH);
       bloom[b] += red * share;
@@ -764,18 +744,18 @@ function frame(t) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
-// swipe to spin
 addEventListener("resize", () => { resize(); frame(clock % LOOP); });
-const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+// drag or arrow keys to spin the rings
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const MAX_SPEED = 7;
 let velocity = 0;
 let pointer = null;
 let lastX = 0;
 let lastMove = 0;
 
-// the near side of the ring follows the finger
-function turn(pixels) {
-  const delta = -pixels / canvas.clientWidth * 5;
+function turn(dragPixels) {
+  const delta = -dragPixels / canvas.clientWidth * 5;
   spin += delta;
   return delta;
 }
@@ -792,43 +772,45 @@ addEventListener("pointermove", e => {
   if (e.pointerId !== pointer) return;
   const delta = turn(e.clientX - lastX);
   const seconds = Math.max(0.008, (e.timeStamp - lastMove) / 1000);
-  velocity = clamp(lerp(velocity, delta / seconds, 0.5), -MAX_SPEED, MAX_SPEED);
+  velocity = clamp(mix(velocity, delta / seconds, 0.5), -MAX_SPEED, MAX_SPEED);
   lastX = e.clientX;
   lastMove = e.timeStamp;
-  if (still) frame(5);
+  if (reducedMotion) frame(5);
 });
 function release(e) {
   if (e.pointerId !== pointer) return;
   pointer = null;
-  if (still || e.timeStamp - lastMove > 150) velocity = 0;
+  // no fling if they paused before letting go
+  if (reducedMotion || e.timeStamp - lastMove > 150) velocity = 0;
 }
 addEventListener("pointerup", release);
 addEventListener("pointercancel", release);
 addEventListener("keydown", e => {
-  const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
-  if (!step) return;
+  const dir = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+  if (!dir) return;
   e.preventDefault();
-  const delta = turn(step * canvas.clientWidth * 0.04);
-  if (still) frame(5);
+  const delta = turn(dir * canvas.clientWidth * 0.04);
+  if (reducedMotion) frame(5);
   else velocity = clamp(velocity + delta * 6, -MAX_SPEED, MAX_SPEED);
 });
 
-if (still) {
-  frame(5);
+if (reducedMotion) {
+  frame(5); // single still frame
 } else {
   const start = performance.now();
   let previous = start;
-  let drawn = 0;
+  let lastDraw = 0;
   function loop(now) {
     const dt = clamp((now - previous) / 1000, 0, 0.05);
     previous = now;
     if (pointer === null) {
       spin += velocity * dt;
-      velocity = velocity * Math.exp(-dt * 0.9);
+      velocity *= Math.exp(-dt * 0.9); // friction
     }
     boost = clamp(Math.abs(velocity) / 2);
-    if (now - drawn > 30) {
-      drawn = now;
+    // about 30fps is plenty, the cpu side is heavy
+    if (now - lastDraw > 30) {
+      lastDraw = now;
       clock = Math.max(0, now - start) / 1000;
       frame(clock % LOOP);
     }
