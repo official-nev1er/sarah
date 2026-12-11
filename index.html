@@ -20,12 +20,15 @@ body {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 canvas {
   display: block;
-  width: min(100vw, calc(100vh * 1.40625));
-  aspect-ratio: 1260 / 896;
-  max-height: 100%;
+  width: min(100vw, calc(100vh * 9 / 16));
+  width: min(100vw, calc(100dvh * 9 / 16));
+  aspect-ratio: 9 / 16;
 }
 </style>
 </head>
@@ -33,7 +36,7 @@ canvas {
 <canvas id="c" aria-label="Ringed planet with two orbiting moons"></canvas>
 <script>
 const COLS = 180;
-const ROWS = 64;
+const ROWS = 160;
 const CELL_W = 7;
 const LOOP = 16;
 const TAU = Math.PI * 2;
@@ -114,7 +117,7 @@ const rgb = [0, 0, 0];
 // planet and ring geometry
 const SCALE = 50;
 const CENTER_X = 62;
-const CENTER_Y = 43;
+const CENTER_Y = 96;
 const tilt = 0.46;
 const roll = -0.24;
 const cosTilt = Math.cos(tilt);
@@ -150,28 +153,50 @@ for (let i = 0; i < PROFILE_SIZE; i++) {
   ringProfile[i] = clamp(d);
 }
 
-function ringDensity(x, y, z, t) {
-  const r = Math.hypot(x, y, z);
+let spin = 0;
+let boost = 0;
+let clock = 0;
+
+const TURN = 512;
+const BANDS = 128;
+const ringClumps = new Float32Array(BANDS * TURN);
+const ringArcs = new Float32Array(BANDS * TURN);
+const ringSpeed = new Float32Array(BANDS);
+for (let j = 0; j < BANDS; j++) {
+  const r = RING_INNER + (j + 0.5) / BANDS * (RING_OUTER - RING_INNER);
+  ringSpeed[j] = 0.25 / Math.pow(r, 1.5);
+  for (let i = 0; i < TURN; i++) {
+    const c = Math.cos(i / TURN * TAU);
+    const s = Math.sin(i / TURN * TAU);
+    ringClumps[j * TURN + i] = noise(c * 9 + r * 40, s * 9 - r * 25, 5);
+    ringArcs[j * TURN + i] = smoothstep(noise(c * 3.2 + r * 2, s * 3.2 + 9, 5));
+  }
+}
+
+function ringDensity(x, y, z) {
+  const r = Math.sqrt(x * x + y * y + z * z);
   if (r < RING_INNER || r > RING_OUTER) return 0;
 
   const f = (r - RING_INNER) / (RING_OUTER - RING_INNER);
-  const u = dot(x, y, z, axisU);
-  const w = dot(x, y, z, axisW);
-  const h = Math.hypot(u, w) || 1;
-  const cosA = u / h;
-  const sinA = w / h;
-  const speed = 0.25 / Math.pow(r, 1.5);
+  const j = Math.min(BANDS - 1, (f * BANDS) | 0);
+  const angle = Math.atan2(dot(x, y, z, axisW), dot(x, y, z, axisU));
+  const i = ((angle + clock * ringSpeed[j] - spin) / TAU * TURN) & (TURN - 1);
+  let density = ringProfile[(f * (PROFILE_SIZE - 1)) | 0] * (0.72 + 0.28 * ringClumps[j * TURN + i]);
+  if (boost > 0.01) {
+    const k = ((angle - spin) / TAU * TURN) & (TURN - 1);
+    density *= 1 + boost * 1.4 * (ringArcs[j * TURN + k] - 0.5);
+  }
+  return clamp(density);
+}
 
-  const clumps = time => {
-    const a = time * speed;
-    const c = Math.cos(a);
-    const s = Math.sin(a);
-    return noise((cosA * c - sinA * s) * 9 + r * 40, (sinA * c + cosA * s) * 9 - r * 25, 5);
-  };
-
-  const blend = smoothstep(t / LOOP);
-  const clump = (1 - blend) * clumps(t) + blend * clumps(t - LOOP);
-  return ringProfile[(f * (PROFILE_SIZE - 1)) | 0] * (0.72 + 0.28 * clump);
+// planet cloud bands, also precomputed
+const planetBands = new Float32Array(BANDS * TURN);
+for (let j = 0; j < BANDS; j++) {
+  const lat = (j + 0.5) / BANDS * 2 - 1;
+  for (let i = 0; i < TURN; i++) {
+    const a = i / TURN * TAU;
+    planetBands[j * TURN + i] = fbm(Math.cos(a) * 1.6 + lat * 5, Math.sin(a) * 1.6 - lat * 7, 3);
+  }
 }
 
 const moons = [
@@ -202,7 +227,7 @@ const starKind = new Uint8Array(CELLS);
 const starPhase = new Float32Array(CELLS);
 const starBright = new Float32Array(CELLS);
 const starWarmth = new Float32Array(CELLS);
-for (let i = 0; i < 460; i++) {
+for (let i = 0; i < 1150; i++) {
   const k = (random() * CELLS) | 0;
   starKind[k] = 1 + ((random() * 4) | 0);
   starPhase[k] = random() * TAU;
@@ -234,8 +259,8 @@ const shootingStars = [
   { start: 9.5, x0: 44, y0: 1, x1: 6, y1: 11 },
 ];
 const comets = [
-  { start: 3, duration: 6.5, x0: 178, y0: 5, x1: 112, y1: 19 },
-  { start: 11, duration: 6, x0: 2, y0: 16, x1: 70, y1: 2 },
+  { start: 3, duration: 6.5, x0: 178, y0: 34, x1: 112, y1: 48 },
+  { start: 11, duration: 6, x0: 2, y0: 158, x1: 70, y1: 140 },
 ];
 
 function drawStreaks(t) {
@@ -308,15 +333,15 @@ for (let y = 0; y < ROWS; y++) {
 }
 
 const nebulaCanvas = document.createElement("canvas");
-nebulaCanvas.width = 240;
-nebulaCanvas.height = 86;
+nebulaCanvas.width = 180;
+nebulaCanvas.height = 320;
 {
   const nctx = nebulaCanvas.getContext("2d");
-  const image = nctx.createImageData(240, 86);
-  for (let y = 0; y < 86; y++) {
-    for (let x = 0; x < 240; x++) {
-      sampleNebula(x * COLS / 240, y * ROWS / 86);
-      const o = (y * 240 + x) * 4;
+  const image = nctx.createImageData(180, 320);
+  for (let y = 0; y < 320; y++) {
+    for (let x = 0; x < 180; x++) {
+      sampleNebula(x * COLS / 180, y * ROWS / 320);
+      const o = (y * 180 + x) * 4;
       const d = nebula[0] * 0.42;
       image.data[o] = nebula[1] * d;
       image.data[o + 1] = nebula[2] * d;
@@ -327,23 +352,232 @@ nebulaCanvas.height = 86;
   nctx.putImageData(image, 0, 0);
 }
 
-// canvas setup
-const canvas = document.getElementById("c");
-const ctx = canvas.getContext("2d");
-const dpr = Math.min(window.devicePixelRatio || 1, 2);
-const glyphW = Math.round(CELL_W * dpr);
-const glyphH = glyphW * 2;
-const width = COLS * glyphW;
-const height = ROWS * glyphH;
-canvas.width = width;
-canvas.height = height;
+// sun, tucked into the top right corner
+const SUN_X = 169;
+const SUN_Y = 7;
+const SUN_R = 31;
+const sunRamp = makeRamp(["#5a1000", "#b83a02", "#f06c06", "#ff9c14", "#ffcc40", "#fff0a8", "#fffdee"]);
+const spots = [[-15, 11, 2.6], [-11, 13, 1.5]];
 
+function drawSun(x, y, t) {
+  const dx = x + 0.5 - SUN_X;
+  const dy = (y + 0.5 - SUN_Y) * 2;
+  const d = Math.sqrt(dx * dx + dy * dy);
+  if (d > SUN_R * 2.1) return;
+
+  // corona streamers, longest toward the planet
+  if (d > SUN_R - 1.5) {
+    const a = Math.atan2(dy, dx);
+    const toward = Math.pow(Math.max(0, Math.cos(a - 2.3)), 3);
+    const wisp = noise(Math.cos(a) * 9 + d * 0.02, Math.sin(a) * 9 - clock * 0.15, 21);
+    const reach = clamp(1 - (d - SUN_R) / (SUN_R * (0.3 + 0.6 * toward + 0.3 * wisp)));
+    const corona = reach * reach * (0.45 + 0.75 * wisp);
+    if (corona > 0.03) {
+      sunRamp(0.04 + corona * 0.4, rgb);
+      blendColor(rgb[0], rgb[1], rgb[2], 0.06 + corona * 0.4, clamp(corona * 2.4));
+    }
+  }
+
+  // surface: granules, bright patches, sunspots, darker edge
+  const coverage = clamp(0.5 + (SUN_R - d) * 0.7);
+  if (coverage > 0) {
+    const q = Math.min(1, d / SUN_R);
+    const mu = Math.sqrt(1 - q * q);
+    const flow = clock * 0.25;
+    const patches = fbm(dx * 0.09 + flow * 0.3, dy * 0.09, 3);
+    const granules = noise(dx * 0.5 + flow, dy * 0.5 - flow, 17);
+    let v = 0.46 + 0.42 * mu + (patches - 0.5) * 0.75 + (granules - 0.5) * 0.32;
+    for (const [sx, sy, size] of spots) {
+      const e = Math.hypot(dx - sx, dy - sy) / size;
+      if (e < 1.6) v *= 0.3 + 0.7 * smoothstep(clamp(e - 0.6));
+    }
+    v = clamp(v);
+    sunRamp(v, rgb);
+    blendColor(rgb[0], rgb[1], rgb[2], 0.35 + 0.6 * v, coverage);
+  }
+}
+
+// distant galaxy and planets
+const grain = new Float32Array(CELLS);
+
+for (let y = 0; y < ROWS; y++) {
+  for (let x = 0; x < COLS; x++) grain[y * COLS + x] = fbm(x * 0.2, y * 0.4, 3);
+}
+
+function drawGalaxy(x, y, t) {
+  const dx = x + 0.5 - 42;
+  const dy = (y + 0.5 - 32) * 2;
+  const u = dx * 0.9 - dy * 0.44;
+  const v = (dx * 0.44 + dy * 0.9) * 1.9;
+  const r = Math.hypot(u, v) / 30;
+  if (r > 1) return;
+  const arms = 0.5 + 0.5 * Math.cos(2 * Math.atan2(v, u) - 9 * Math.sqrt(r) + t / LOOP * TAU);
+  const core = Math.exp(-r * r * 30);
+  const glow = clamp(core + (1 - r) * Math.pow(arms, 2) * (0.55 + 0.6 * grain[y * COLS + x]));
+  if (glow > 0.05) {
+    blendColor(lerp(130, 255, core), lerp(150, 230, core), lerp(255, 200, core), 0.1 + glow * 0.75, clamp(glow * 2));
+  }
+}
+
+const farPlanets = [
+  { x: 143, y: 52, r: 10, ramp: makeRamp(["#04101c", "#124a6e", "#3a9ac0", "#c8f4ff"]) },
+  { x: 150, y: 142, r: 14, ramp: makeRamp(["#1a0604", "#6e1e10", "#c0502a", "#ffb888"]) },
+];
+
+function drawFarPlanets(x, y) {
+  for (const p of farPlanets) {
+    const dx = (x + 0.5 - p.x) / p.r;
+    const dy = -(y + 0.5 - p.y) * 2 / p.r;
+    const d = Math.hypot(dx, dy);
+    if (d > 1.1) continue;
+    const dz = -Math.sqrt(Math.max(0, 1 - d * d));
+    const light = Math.max(0, dot(dx, dy, dz, lightDir));
+    const v = clamp((0.12 + 0.88 * light) * (0.65 + 0.7 * grain[y * COLS + x]));
+    p.ramp(v, rgb);
+    blendColor(rgb[0], rgb[1], rgb[2], 0.25 + 0.75 * v, clamp(0.5 + (1 - d) * p.r * 0.8));
+  }
+}
+
+// drifting asteroids and a satellite
+const rockRandom = seededRandom(42);
+const rocks = Array.from({ length: 34 }, () => ({
+  x: rockRandom() * 200,
+  y: 134 + rockRandom() * 22,
+  size: 0.6 + Math.pow(rockRandom(), 3) * 3,
+  speed: 0.8 + rockRandom() * 2,
+  shade: 0.4 + rockRandom() * 0.45,
+}));
+
+function drawDrifters() {
+  for (const rock of rocks) {
+    const cx = (rock.x + clock * rock.speed) % 200 - 10;
+    const cy = rock.y + (cx - 90) * 0.05;
+    for (let dy = -2; dy <= 2; dy++) {
+      for (let dx = -4; dx <= 4; dx++) {
+        if (Math.hypot(dx, dy * 2) <= rock.size) {
+          const v = rock.shade * (1 + 0.07 * (dx - dy * 2));
+          plot(cx + dx, cy + dy, clamp(v), 190, 165, 140);
+        }
+      }
+    }
+  }
+
+
+  for (const rock of belt) {
+    const cx = (rock.x + clock * rock.speed) % 200 - 10;
+    const cy = 13 + 30 * Math.pow(clamp(cx / 180), 2) + rock.offset;
+    for (const [dx, dy, v] of rock.cells) plot(cx + dx, cy + dy, v, rock.r, rock.g, rock.b);
+  }
+}
+
+const belt = Array.from({ length: 240 }, (_, n) => {
+  const size = n < 7 ? 3.2 + rockRandom() * 2.2 : 0.5 + Math.pow(rockRandom(), 3) * 2.4;
+  const cells = [];
+  for (let dy = -3; dy <= 3; dy++) {
+    for (let dx = -7; dx <= 7; dx++) {
+      const d = Math.hypot(dx, dy * 2);
+      const edge = size * (0.7 + 0.6 * noise(dx * 0.5 + n, dy, 9));
+      if (d > edge) continue;
+      const lit = (dx - dy * 2) / (size * 2);
+      const v = size < 1 ? 0.35 + rockRandom() * 0.35 : clamp(0.62 + lit * 0.7 + (noise(dx * 0.8 + n, dy * 1.6, 12) - 0.5) * 0.5, 0.2, 0.95);
+      cells.push([dx, dy, v]);
+    }
+  }
+  const warm = rockRandom();
+  return {
+    cells,
+    x: n < 7 ? n * 29 + rockRandom() * 10 : rockRandom() * 200,
+    offset: (rockRandom() + rockRandom() + rockRandom() - 1.5) * 4.5,
+    speed: 0.5 + rockRandom() * 0.9,
+    r: 165 + 60 * warm,
+    g: 150 + 40 * warm,
+    b: 145 + 10 * warm,
+  };
+});
+
+// canvas setup: one WebGL draw per frame, at the screen's own resolution
+const canvas = document.getElementById("c");
+const gl = canvas.getContext("webgl", { preserveDrawingBuffer: true });
 const GLYPHS = " .:-=+*#%@";
-const glyphSheet = document.createElement("canvas");
-glyphSheet.width = glyphW * GLYPHS.length;
-glyphSheet.height = glyphH;
-{
-  const sctx = glyphSheet.getContext("2d");
+const pixels = new Uint8Array(CELLS * 4);
+const BW = 45;
+const BH = 80;
+const bloom = new Float32Array(BW * BH * 3);
+const bloomPixels = new Uint8Array(BW * BH * 4);
+
+function shader(type, source) {
+  const sh = gl.createShader(type);
+  gl.shaderSource(sh, source);
+  gl.compileShader(sh);
+  if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+  return sh;
+}
+const program = gl.createProgram();
+gl.attachShader(program, shader(gl.VERTEX_SHADER,
+  "attribute vec2 p; varying vec2 uv; void main() { uv = vec2(p.x, -p.y) * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }"));
+gl.attachShader(program, shader(gl.FRAGMENT_SHADER, `
+precision mediump float;
+varying highp vec2 uv;
+uniform sampler2D cells, colours, atlas, glow, nebula;
+uniform float pulse, drift;
+vec3 screen(vec3 a, vec3 b) { return 1.0 - (1.0 - a) * (1.0 - b); }
+void main() {
+  highp vec2 grid = uv * vec2(${COLS}.0, ${ROWS}.0);
+  float level = floor(texture2D(cells, (floor(grid) + 0.5) / vec2(${COLS}.0, ${ROWS}.0)).a * 255.0 / 28.0 + 0.5);
+  highp vec2 f = fract(grid);
+  float ink = texture2D(atlas, vec2((level + f.x) / 10.0, f.y)).a;
+  vec3 col = texture2D(colours, uv).rgb * ink;
+  col = screen(col, texture2D(glow, uv).rgb * 0.5);
+  col = screen(col, texture2D(nebula, (uv - 0.5) / 1.02 + 0.5 - vec2(drift, 0.0)).rgb * pulse);
+  vec2 q = vec2(uv.x, uv.y * 16.0 / 9.0);
+  col = mix(col, vec3(40.0, 32.0, 80.0) / 255.0, 0.55 * max(0.0, 1.0 - distance(q, vec2(0.8, 0.178)) / 0.7));
+  float d = distance(q, vec2(${SUN_X / COLS}, ${SUN_Y * 2 / COLS})) / ${SUN_R / COLS};
+  col = screen(col, vec3(1.0, 0.45, 0.06) * 0.28 * exp(-4.0 * max(0.0, d - 1.0)) * step(0.97, d));
+  vec3 surface = texture2D(colours, uv).rgb * (0.72 + 0.45 * ink);
+  col = mix(col, surface, 1.0 - smoothstep(0.965, 1.025, d));
+  gl_FragColor = vec4(col, 1.0);
+}`));
+gl.linkProgram(program);
+gl.useProgram(program);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+const position = gl.getAttribLocation(program, "p");
+gl.enableVertexAttribArray(position);
+gl.vertexAttribPointer(position, 2, gl.FLOAT, false, 0, 0);
+
+const textures = ["cells", "colours", "atlas", "glow", "nebula"].map((name, unit) => {
+  const texture = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.bindTexture(gl.TEXTURE_2D, texture);
+  const filter = name === "cells" ? gl.NEAREST : gl.LINEAR;
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.uniform1i(gl.getUniformLocation(program, name), unit);
+  return texture;
+});
+function upload(unit, w, h, data) {
+  gl.activeTexture(gl.TEXTURE0 + unit);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+}
+gl.activeTexture(gl.TEXTURE4);
+gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, nebulaCanvas);
+const pulseAt = gl.getUniformLocation(program, "pulse");
+const driftAt = gl.getUniformLocation(program, "drift");
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  canvas.width = Math.round(canvas.clientWidth * dpr) || COLS * CELL_W;
+  canvas.height = Math.round(canvas.width * 16 / 9);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+
+  const glyphW = Math.max(4, Math.ceil(canvas.width / COLS));
+  const glyphH = glyphW * 2;
+  const sheet = document.createElement("canvas");
+  sheet.width = glyphW * GLYPHS.length;
+  sheet.height = glyphH;
+  const sctx = sheet.getContext("2d");
   sctx.fillStyle = "#fff";
   sctx.textAlign = "center";
   sctx.textBaseline = "middle";
@@ -351,27 +585,10 @@ glyphSheet.height = glyphH;
   for (let i = 1; i < GLYPHS.length; i++) {
     sctx.fillText(GLYPHS[i], i * glyphW + glyphW / 2, glyphH / 2 + glyphW * 0.05);
   }
+  gl.activeTexture(gl.TEXTURE2);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sheet);
 }
-
-const colorCanvas = document.createElement("canvas");
-colorCanvas.width = COLS;
-colorCanvas.height = ROWS;
-const colorCtx = colorCanvas.getContext("2d");
-const colorImage = colorCtx.createImageData(COLS, ROWS);
-const pixels = colorImage.data;
-const glyphLevel = new Uint8Array(CELLS);
-
-const bloomCanvas = document.createElement("canvas");
-bloomCanvas.width = 60;
-bloomCanvas.height = 22;
-const bloomCtx = bloomCanvas.getContext("2d");
-
-const glowA = ctx.createRadialGradient(width * 0.8, height * 0.1, 0, width * 0.8, height * 0.1, width * 0.7);
-glowA.addColorStop(0, "rgba(40,32,80,.55)");
-glowA.addColorStop(1, "rgba(0,0,0,0)");
-const glowB = ctx.createRadialGradient(width * 0.3, height * 0.75, 0, width * 0.3, height * 0.75, width * 0.5);
-glowB.addColorStop(0, "rgba(60,34,14,.35)");
-glowB.addColorStop(1, "rgba(0,0,0,0)");
+resize();
 
 let red, green, blue, intensity;
 function blendColor(r, g, b, k, amount) {
@@ -399,6 +616,8 @@ function frame(t) {
   }
 
   drawStreaks(t);
+  drawDrifters();
+  bloom.fill(0);
   const blend = smoothstep(t / LOOP);
 
   for (let y = 0; y < ROWS; y++) {
@@ -422,6 +641,10 @@ function frame(t) {
         green = lerp(190, 235, starWarmth[i]);
         blue = lerp(255, 210, starWarmth[i]);
       }
+
+      drawGalaxy(x, y, t);
+      drawSun(x, y, t);
+      drawFarPlanets(x, y);
 
       let nearest = Infinity;
       const dist2 = px * px + py * py;
@@ -449,20 +672,10 @@ function frame(t) {
         light *= moonShadow(X, Y, Z);
 
         const lat = dot(X, Y, Z, ringNormal);
-        const u = dot(X, Y, Z, axisU);
-        const w = dot(X, Y, Z, axisW);
-        const h = Math.hypot(u, w) || 1;
-        const cosA = u / h;
-        const sinA = w / h;
-        const bandSpeed = 0.12 * Math.sin(lat * 9 + 1);
-
-        const bandNoise = time => {
-          const a = time * bandSpeed;
-          const c = Math.cos(a);
-          const s = Math.sin(a);
-          return fbm((cosA * c - sinA * s) * 1.6 + lat * 5, (sinA * c + cosA * s) * 1.6 - lat * 7, 3);
-        };
-        const n = (1 - blend) * bandNoise(t) + blend * bandNoise(t - LOOP);
+        const j = clamp(((lat + 1) * 0.5 * BANDS) | 0, 0, BANDS - 1);
+        const angle = Math.atan2(dot(X, Y, Z, axisW), dot(X, Y, Z, axisU));
+        const turnAt = ((angle + clock * 0.12 * Math.sin(lat * 9 + 1)) / TAU * TURN) & (TURN - 1);
+        const n = planetBands[j * TURN + turnAt];
 
         const band = 0.5 + 0.28 * Math.sin(lat * 26 + 3 * n) + 0.12 * Math.sin(lat * 61);
         const rim = Math.pow(1 - Math.abs(Z), 3) * 0.3 * Math.min(1, rawLight * 1.5);
@@ -523,52 +736,102 @@ function frame(t) {
         blendColor(streakR[i], streakG[i], streakB[i], Math.max(intensity, streakAmount[i]), a);
       }
 
-      glyphLevel[i] = Math.round(clamp(intensity) * 9);
       pixels[i * 4] = red;
       pixels[i * 4 + 1] = green;
       pixels[i * 4 + 2] = blue;
-      pixels[i * 4 + 3] = 255;
+      const level = Math.round(clamp(intensity) * 9);
+      pixels[i * 4 + 3] = level * 28;
+
+      const b = (((y * BH / ROWS) | 0) * BW + ((x * BW / COLS) | 0)) * 3;
+      const share = level / 9 * 0.45 / (COLS / BW * ROWS / BH);
+      bloom[b] += red * share;
+      bloom[b + 1] += green * share;
+      bloom[b + 2] += blue * share;
     }
   }
 
-  // white glyphs, multiplied by the colour layer
-  ctx.globalCompositeOperation = "source-over";
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = "#000";
-  ctx.fillRect(0, 0, width, height);
-  for (let y = 0; y < ROWS; y++) {
-    for (let x = 0; x < COLS; x++) {
-      const g = glyphLevel[y * COLS + x];
-      if (g) ctx.drawImage(glyphSheet, g * glyphW, 0, glyphW, glyphH, x * glyphW, y * glyphH, glyphW, glyphH);
-    }
+  for (let k = 0; k < BW * BH; k++) {
+    bloomPixels[k * 4] = Math.min(255, bloom[k * 3]);
+    bloomPixels[k * 4 + 1] = Math.min(255, bloom[k * 3 + 1]);
+    bloomPixels[k * 4 + 2] = Math.min(255, bloom[k * 3 + 2]);
+    bloomPixels[k * 4 + 3] = 255;
   }
-  colorCtx.putImageData(colorImage, 0, 0);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.globalCompositeOperation = "multiply";
-  ctx.drawImage(colorCanvas, 0, 0, width, height);
-
-  // bloom and nebula glow
-  bloomCtx.imageSmoothingQuality = "high";
-  bloomCtx.drawImage(canvas, 0, 0, bloomCanvas.width, bloomCanvas.height);
-  ctx.globalCompositeOperation = "screen";
-  ctx.globalAlpha = 0.5;
-  ctx.drawImage(bloomCanvas, 0, 0, width, height);
-  ctx.globalAlpha = 0.55 + 0.15 * Math.sin(t / LOOP * TAU);
-  ctx.drawImage(nebulaCanvas, -width * 0.01 + Math.sin(t / LOOP * TAU) * width * 0.004, -height * 0.01, width * 1.02, height * 1.02);
-  ctx.globalAlpha = 1;
-  ctx.fillStyle = glowA;
-  ctx.fillRect(0, 0, width, height);
-  ctx.fillStyle = glowB;
-  ctx.fillRect(0, 0, width, height);
+  upload(0, COLS, ROWS, pixels);
+  upload(1, COLS, ROWS, pixels);
+  upload(3, BW, BH, bloomPixels);
+  gl.uniform1f(pulseAt, 0.55 + 0.15 * Math.sin(t / LOOP * TAU));
+  gl.uniform1f(driftAt, Math.sin(t / LOOP * TAU) * 0.004);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 
-if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
+// swipe to spin
+addEventListener("resize", () => { resize(); frame(clock % LOOP); });
+const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const MAX_SPEED = 7;
+let velocity = 0;
+let pointer = null;
+let lastX = 0;
+let lastMove = 0;
+
+// the near side of the ring follows the finger
+function turn(pixels) {
+  const delta = -pixels / canvas.clientWidth * 5;
+  spin += delta;
+  return delta;
+}
+
+addEventListener("pointerdown", e => {
+  if (pointer !== null) return;
+  pointer = e.pointerId;
+  lastX = e.clientX;
+  lastMove = e.timeStamp;
+  velocity = 0;
+  document.body.setPointerCapture(e.pointerId);
+});
+addEventListener("pointermove", e => {
+  if (e.pointerId !== pointer) return;
+  const delta = turn(e.clientX - lastX);
+  const seconds = Math.max(0.008, (e.timeStamp - lastMove) / 1000);
+  velocity = clamp(lerp(velocity, delta / seconds, 0.5), -MAX_SPEED, MAX_SPEED);
+  lastX = e.clientX;
+  lastMove = e.timeStamp;
+  if (still) frame(5);
+});
+function release(e) {
+  if (e.pointerId !== pointer) return;
+  pointer = null;
+  if (still || e.timeStamp - lastMove > 150) velocity = 0;
+}
+addEventListener("pointerup", release);
+addEventListener("pointercancel", release);
+addEventListener("keydown", e => {
+  const step = e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0;
+  if (!step) return;
+  e.preventDefault();
+  const delta = turn(step * canvas.clientWidth * 0.04);
+  if (still) frame(5);
+  else velocity = clamp(velocity + delta * 6, -MAX_SPEED, MAX_SPEED);
+});
+
+if (still) {
   frame(5);
 } else {
   const start = performance.now();
+  let previous = start;
+  let drawn = 0;
   function loop(now) {
-    frame(((now - start) / 1000) % LOOP);
+    const dt = clamp((now - previous) / 1000, 0, 0.05);
+    previous = now;
+    if (pointer === null) {
+      spin += velocity * dt;
+      velocity = velocity * Math.exp(-dt * 0.9);
+    }
+    boost = clamp(Math.abs(velocity) / 2);
+    if (now - drawn > 30) {
+      drawn = now;
+      clock = Math.max(0, now - start) / 1000;
+      frame(clock % LOOP);
+    }
     requestAnimationFrame(loop);
   }
   requestAnimationFrame(loop);
